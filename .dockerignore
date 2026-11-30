@@ -1,0 +1,16 @@
+.git
+.venv
+venv
+**/__pycache__
+*.py[cod]
+.pytest_cache
+docs
+pruebas
+web
+proxy
+outputs
+tmp
+work
+*.pdf
+.env
+.env.*
