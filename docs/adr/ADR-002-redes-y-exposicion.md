@@ -1,34 +1,45 @@
-# ADR 002: publicar solo el proxy y separar redes
+# ADR 002: Publicar únicamente el proxy y segmentar redes
 
-- **Estado:** Aceptado
-- **Fecha:** 2026-11-30
-- **Escenarios relacionados:** QA-3 (solo proxy publicado), QA-5 (dependencias listas antes del consumidor) y QA-6 (canal WS por el proxy). Ver [escenarios de calidad](../escenarios_calidad.md).
+**Estado:** Aceptado
+**Fecha:** 2026-12-03
+**Escenarios relacionados:** QA-3 (aislamiento de servicios internos), QA-5 (arranque ordenado por readiness) y QA-6 (punto único de entrada para REST y WebSocket). Ver [escenarios de calidad](../escenarios_calidad.md).
 
 ## Contexto
 
-La interfaz necesita ser accesible desde el navegador. PostgreSQL, Caja y Cocina solo necesitan comunicación este-oeste entre contenedores; exponer sus puertos al host aumenta la superficie accesible y obliga al usuario a recordar varias direcciones.
+El estudiante solo necesita acceder a la interfaz web, a la API REST y al canal de notificaciones WebSocket desde el navegador. En cambio, PostgreSQL, Caja (TCP) y Cocina (XML-RPC) operan exclusivamente como comunicación interna entre servicios. Exponer cada contenedor al host obligaría a recordar múltiples puertos, complicaría el despliegue y abriría acceso directo a la base de datos y a protocolos internos sin control.
+
+*(Nota sobre mecanismos de comunicación: CampusBite integra los tres mecanismos de comunicación principales —REST, TCP y XML-RPC— junto con WebSocket como canal de notificaciones en tiempo real hacia la interfaz web, todos orquestados dentro del mismo despliegue Compose).*
 
 ## Decisión
 
-Publicar solo `proxy` con `${APP_PORT:-8080}:8080`. El proxy enruta `/` al contenedor `web`, rutas REST al upstream `api` y `/ws/` a `notificaciones`. Compose crea `edge` para proxy, web, API y notificaciones y `backend` con `internal: true` para API, notificaciones, Caja, Cocina y DB. Los servicios internos no declaran `ports`.
+Publicar únicamente el contenedor `proxy` (Nginx) hacia el host mediante `${APP_PORT:-8080}:${PROXY_PORT:-8080}`, funcionando como único punto de entrada al sistema:
+
+- El proxy enruta `/` hacia `web`, las rutas REST (`/pedidos`, `/reportes`, `/openapi.json`, `/health`) hacia el upstream `api`, y `/ws/` hacia `notificaciones`.
+- Tanto `proxy/` como `web/` utilizan plantillas (`nginx.conf.template` + `entrypoint.sh`) para resolver dinámicamente hosts y puertos desde variables de entorno (`PROXY_PORT`, `WEB_PORT`, `API_HOST`, `API_PORT`, `WEB_HOST`, `NOTIFICACIONES_HOST`, `NOTIFICACIONES_PORT`).
+- Las direcciones de los servicios internos (`CAJA_HOST`, `COCINA_HOST`, `DB_HOST`, etc.) se configuran por variables de entorno en `.env` y se resuelven mediante el DNS interno de Docker Compose.
+- Se definen dos redes en `docker-compose.yml`:
+  - `edge` (bridge): conecta `proxy`, `web`, las réplicas de `api` y `notificaciones`.
+  - `backend` (`internal: true`): conecta `api`, `notificaciones`, `caja`, `cocina` y `db`.
+- Ningún servicio interno declara la directiva `ports`.
+- Todos los servicios dependientes usan `depends_on` con `condition: service_healthy` y healthchecks propios para evitar que un consumidor atienda tráfico antes de que sus dependencias estén listas.
 
 ## Consecuencias
 
-- Un único punto de entrada local simplifica el acceso y permite que REST y WebSocket usen el mismo origen.
-- Los nombres de servicio Compose (`api`, `caja`, `cocina`, `db`, `notificaciones`) funcionan como DNS interno; los puertos se parametrizan con entorno.
-- La API y notificaciones se conectan a ambas redes porque deben recibir tráfico del proxy y hablar con servicios internos.
-- El proxy no se comunica directamente con Caja, Cocina ni DB. La red `backend` no publica esos servicios al host.
-- `edge` es una red bridge normal; la restricción de publicación al exterior se implementa al no declarar `ports` para los servicios internos. No se afirma que un firewall de host o reglas de producción estén configurados.
+- **Superficie de exposición reducida:** Desde el host solo es accesible `APP_PORT`. PostgreSQL, Caja, Cocina, la API directa, Web y Notificaciones no responden a conexiones directas desde fuera.
+- **Mismo origen para el navegador:** Al pasar la web, REST y WebSocket por el proxy, el cliente opera contra una sola dirección y se simplifica el cambio de puerto público modificando únicamente `APP_PORT` en `.env`.
+- **Servicios puente:** `api` y `notificaciones` pertenecen tanto a `edge` como a `backend` porque reciben tráfico del proxy y a la vez se comunican con servicios internos (`db`, `caja`, `cocina` y consulta de estado REST).
+- **Aislamiento de `backend`:** Al marcar `backend` con `internal: true`, los contenedores exclusivos de esa red (`db`, `caja`, `cocina`) no tienen salida directa a redes externas ni contacto directo con el proxy.
 
 ## Alternativas consideradas
 
-- Publicar cada servicio: descartado porque multiplicaría los puntos de entrada y expondría protocolos internos.
-- Una sola red: descartada para mantener una separación explícita entre entrada web y backend.
+- **Publicar un puerto por cada servicio:** Descartado porque expone la base de datos y protocolos internos (TCP/XML-RPC) al host y contradice el requisito de punto único de entrada.
+- **Usar una única red bridge para todos los contenedores:** Descartado porque permite que el proxy tenga visibilidad directa sobre `db`, `caja` y `cocina` sin necesidad operativa.
 
 ## Atributos de calidad
 
-El diseño reduce exposición de protocolos internos y simplifica la entrada. QA-3 observa el mapeo de puertos; QA-5 comprueba readiness en el arranque; QA-6 conserva un canal público único para la interfaz y WebSocket.
+La segmentación de redes y el proxy único respaldan **QA-3** (aislamiento de servicios internos), **QA-5** (disponibilidad y arranque ordenado mediante healthchecks) y **QA-6** (acceso unificado para la interfaz y reconexión del cliente).
 
 ## Verificación
 
-`docker compose ps` debe mostrar un mapeo de host únicamente para `proxy` (`APP_PORT:8080`); `api`, `db`, `caja`, `cocina` y `notificaciones` solo deben mostrar puertos internos o ninguno. Guardar la salida de Compose en `docs/evidencias/`.
+1. Ejecutar `docker compose ps` y comprobar que solo `proxy` muestra un mapeo de puerto hacia el host (`0.0.0.0:${APP_PORT}->${PROXY_PORT}/tcp`).
+2. Ejecutar `scripts/prueba_aislamiento.ps1` desde el host para comprobar mediante pruebas TCP reales (`Test-NetConnection`) que los puertos internos (`8000`, `5432`, `9001`, `9002`, `9003`) rechazan la conexión mientras `APP_PORT` responde correctamente.

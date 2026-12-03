@@ -19,7 +19,7 @@ http {
     scgi_temp_path /tmp/nginx/scgi_temp;
 
     server {
-        listen 8080;
+        listen __WEB_PORT__;
         server_name _;
         root /usr/share/nginx/html;
         index index.html;

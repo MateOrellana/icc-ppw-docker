@@ -4,10 +4,15 @@ services:
   proxy:
     build: ./proxy
     environment:
+      API_HOST: "${API_HOST:-api}"
       API_PORT: "${API_PORT:-8000}"
+      WEB_HOST: "${WEB_HOST:-web}"
+      WEB_PORT: "${WEB_PORT:-8080}"
+      PROXY_PORT: "${PROXY_PORT:-8080}"
+      NOTIFICACIONES_HOST: "${NOTIFICACIONES_HOST:-notificaciones}"
       NOTIFICACIONES_PORT: "${NOTIFICACIONES_PORT:-9003}"
     ports:
-      - "${APP_PORT:-8080}:8080"
+      - "${APP_PORT:-8080}:${PROXY_PORT:-8080}"
     depends_on:
       api:
         condition: service_healthy
@@ -19,7 +24,7 @@ services:
       - edge
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:${PROXY_PORT:-8080}/health || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -27,11 +32,13 @@ services:
 
   web:
     build: ./web
+    environment:
+      WEB_PORT: "${WEB_PORT:-8080}"
     networks:
       - edge
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:${WEB_PORT:-8080}/ || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -42,16 +49,16 @@ services:
       context: .
       dockerfile: api/Dockerfile
     command: ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "${API_PORT:-8000}", "--proxy-headers"]
-    scale: 2
+    scale: ${API_REPLICAS:-2}
     environment:
       API_PORT: "${API_PORT:-8000}"
-      TCP_HOST: caja
+      TCP_HOST: "${CAJA_HOST:-caja}"
       TCP_PORT: "${CAJA_PORT:-9001}"
       TCP_TIMEOUT_SECONDS: "${TCP_TIMEOUT_SECONDS:-3}"
       TCP_MAX_MESSAGE_BYTES: "${TCP_MAX_MESSAGE_BYTES:-65536}"
-      RPC_URL: "http://cocina:${COCINA_PORT:-9002}"
+      RPC_URL: "http://${COCINA_HOST:-cocina}:${COCINA_PORT:-9002}"
       RPC_TIMEOUT_SECONDS: "${RPC_TIMEOUT_SECONDS:-15}"
-      NOTIFICACIONES_WS_URL: "ws://notificaciones:${NOTIFICACIONES_PORT:-9003}/ws/interno/notificaciones"
+      NOTIFICACIONES_WS_URL: "ws://${NOTIFICACIONES_HOST:-notificaciones}:${NOTIFICACIONES_PORT:-9003}/ws/interno/notificaciones"
       NOTIFICACIONES_WS_TIMEOUT_SECONDS: "${NOTIFICACIONES_WS_TIMEOUT_SECONDS:-3}"
       DB_HOST: "${DB_HOST-db}"
       DB_PORT: "${DB_PORT:-5432}"
@@ -84,7 +91,7 @@ services:
     command: ["uvicorn", "notificaciones.main:app", "--host", "0.0.0.0", "--port", "${NOTIFICACIONES_PORT:-9003}"]
     environment:
       NOTIFICACIONES_PORT: "${NOTIFICACIONES_PORT:-9003}"
-      API_REST_URL: "http://api:${API_PORT:-8000}"
+      API_REST_URL: "http://${API_HOST:-api}:${API_PORT:-8000}"
     depends_on:
       api:
         condition: service_healthy

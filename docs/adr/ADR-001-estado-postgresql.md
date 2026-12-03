@@ -1,34 +1,43 @@
-# ADR 001: persistir pedidos en PostgreSQL
+# ADR 001: Persistir pedidos e idempotencia en PostgreSQL
 
-- **Estado:** Aceptado
-- **Fecha:** 2026-11-30
-- **Escenarios relacionados:** QA-1 (idempotencia compartida), QA-2 (pedido consultable tras recrear contenedores) y QA-4 (lectura desde la réplica disponible). Ver [escenarios de calidad](../escenarios_calidad.md).
+**Estado:** Aceptado
+**Fecha:** 2026-12-03
+**Escenarios relacionados:** QA-1 (idempotencia compartida), QA-2 (persistencia tras recrear contenedores) y QA-4 (consulta consistente entre réplicas). Ver [escenarios de calidad](../escenarios_calidad.md).
 
 ## Contexto
 
-La versión previa guardaba pedidos e idempotencia en memoria de cada API. Con dos réplicas, cada proceso podría ver datos distintos, y al reiniciar se perdería el contenido. La práctica pide que los pedidos sobrevivan a bajar y volver a levantar el sistema.
+En la versión inicial de CampusBite, la API REST guardaba los pedidos y el registro de claves de idempotencia en diccionarios en memoria RAM. Ese enfoque sirve para desarrollo local con un único proceso, pero falla al pasar a un despliegue contenedorizado con múltiples réplicas: cada instancia de la API mantiene su propia memoria aislada (rompiendo la idempotencia ante reintentos) y cualquier reinicio o recreación de contenedores borra por completo los pedidos registrados.
 
 ## Decisión
 
-Usar PostgreSQL `17.12-alpine3.24` como un servicio Compose y montar el volumen nombrado `postgres_data` en `/var/lib/postgresql/data`. `api/base_datos.py` crea `pedidos` e índice único sobre `clave_idempotencia`; `api/almacen.py` persiste pedido, huella, estado, productos, total y fechas. Credenciales llegan por variables de entorno. `scripts/up.ps1` y `scripts/up.sh` generan `.env` con una contraseña local aleatoria si falta.
+Incorporar PostgreSQL (`postgres:17.12-alpine3.24`) como servicio dedicado en `docker-compose.yml`, respaldado por el volumen nombrado `postgres_data` montado en `/var/lib/postgresql/data`.
+
+- `api/base_datos.py` crea la tabla `pedidos` y un índice único sobre `clave_idempotencia` al iniciar la aplicación (`lifespan` en `api/main.py`).
+- `api/almacen.py` persiste cada pedido (UUID, huella SHA-256 de la solicitud, estado, ítems en `JSONB`, total, moneda y marcas de tiempo) usando PostgreSQL cuando `DB_HOST` está configurado, y mantiene el almacén en memoria solo para la suite de pruebas unitarias locales.
+- Los parámetros de conexión (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_CONNECT_TIMEOUT_SECONDS`) se inyectan mediante variables de entorno desde `.env`.
+- Los scripts `scripts/up.ps1` y `scripts/up.sh` generan `.env` automáticamente a partir de `.env.example` y asignan una contraseña aleatoria si `DB_PASSWORD` está vacío, evitando subir credenciales al repositorio.
 
 ## Consecuencias
 
-- `docker compose down` conserva el volumen; `docker compose down --volumes` lo elimina.
-- Dos API consultan y actualizan el mismo estado y la clave idempotente. El `UNIQUE` de PostgreSQL arbitra claves repetidas entre réplicas.
-- El esquema se inicializa al arrancar cada API mediante `lifespan`; no hay servicio separado de migraciones.
-- La durabilidad cubre los pedidos en PostgreSQL. No cubre el registro idempotente de ventas en Caja, el caché de cocina ni el historial/conexiones WebSocket, que permanecen en RAM.
-- El volumen local protege frente al reemplazo de contenedores, no frente a pérdida del host ni a eliminación explícita del volumen; no hay backup configurado.
+- **Persistencia ante recreación:** `docker compose down` conserva el volumen `postgres_data`, por lo que los pedidos siguen disponibles al volver a levantar el sistema. Solo `docker compose down --volumes` elimina los datos.
+- **Idempotencia entre réplicas:** La restricción `UNIQUE` sobre `clave_idempotencia` y el bloqueo de fila `SELECT ... FOR UPDATE` en las transiciones de estado garantizan consistencia entre todas las réplicas de la API.
+- **Alcance del estado:** La durabilidad aplica a los pedidos y su idempotencia en PostgreSQL. El registro de ventas de Caja, el caché de preparación de Cocina y las conexiones/último estado de Notificaciones continúan en memoria RAM, ya que la práctica delimita el cambio de código a la persistencia de pedidos.
+- **Límite operativo:** El volumen local protege frente a reinicios y recreación de contenedores, pero no reemplaza una estrategia de respaldos ni replicación de base de datos en producción.
 
 ## Alternativas consideradas
 
-- Mantener pedidos en memoria: descartado porque no sobrevive reinicios ni sincroniza las dos réplicas.
-- Persistir todo el estado de todos los servicios en una base compartida: no implementado en esta práctica; implicaría cambiar Caja, Cocina y notificaciones.
+- **Mantener los pedidos en memoria:** Descartado porque impide sobrevivir a reinicios y provoca duplicación de pedidos cuando hay dos o más réplicas de la API.
+- **SQLite montado en un volumen compartido:** Descartado por limitaciones de concurrencia en escritura simultánea desde múltiples contenedores de la API.
+- **Persistir también el estado de Caja, Cocina y Notificaciones:** Descartado para esta entrega para no reescribir la lógica de negocio de los servicios internos fuera del alcance solicitado.
 
 ## Atributos de calidad
 
-La decisión mejora durabilidad y consistencia de pedidos/idempotencia entre réplicas. QA-2 se verifica recreando contenedores sin borrar el volumen; QA-1 comparando las respuestas de dos solicitudes con la misma clave.
+Esta decisión atiende directamente **QA-1** (fiabilidad e idempotencia compartida entre réplicas) y **QA-2** (persistencia de pedidos tras detener, eliminar y recrear contenedores), además de permitir que en **QA-4** la réplica disponible continúe leyendo el estado oficial de todos los pedidos.
 
 ## Verificación
 
-La comprobación de persistencia requiere crear un pedido, guardar su UUID, ejecutar `docker compose down` sin `--volumes`, arrancar con `scripts/up.ps1` o `scripts/up.sh` y volver a consultar `GET /pedidos/{pedido_id}`. El resultado y su salida de terminal se archivan en `docs/evidencias/`.
+1. Crear un pedido con `POST /pedidos` enviando una clave `Idempotency-Key` y guardar el UUID devuelto.
+2. Reintentar la misma solicitud y comprobar que devuelve HTTP `200` con el mismo UUID.
+3. Ejecutar `docker compose down` (sin `-v`) y levantar de nuevo el sistema con `scripts/up.ps1` o `scripts/up.sh`.
+4. Consultar `GET /pedidos/{pedido_id}` y verificar que el pedido conserva el mismo UUID, estado y total.
+5. Contrastar con `scripts/evidencia_memoria_replicas.ps1` el fallo que ocurre cuando las réplicas operan sin PostgreSQL.

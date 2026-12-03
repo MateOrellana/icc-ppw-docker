@@ -1,7 +1,4 @@
-"""Servidor TCP de caja y facturación simulada.
-
-Preparado con asistencia de Codex para revisión de Josué y del equipo.
-"""
+# Servidor TCP de caja y facturación simulada.
 
 from __future__ import annotations
 

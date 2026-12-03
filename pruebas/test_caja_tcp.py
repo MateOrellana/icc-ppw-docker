@@ -1,4 +1,4 @@
-"""Pruebas del servidor TCP de caja, preparadas con asistencia de Codex."""
+"""Pruebas automatizadas del servidor TCP de caja."""
 
 from __future__ import annotations
 

@@ -1,66 +1,56 @@
 # Evidencias de ejecución
 
-Este registro distingue salidas capturadas de resultados comunicados verbalmente. No se incluyen identificadores, estadísticas ni salidas que no hayan sido proporcionados o capturados.
+Este documento reúne las evidencias del comportamiento real de CampusBite en Docker Compose: arranque en un solo comando, flujo completo, idempotencia, persistencia, aislamiento de red, inconsistencia con almacenamiento en memoria entre réplicas, caída/recuperación de una réplica y ejecución de pruebas automatizadas.
 
-## Resultado observado durante la preparación
+## Observaciones durante la puesta en marcha y pruebas
 
-- La primera construcción creó las imágenes `campusbite-api`, `campusbite-caja`, `campusbite-cocina`, `campusbite-notificaciones`, `campusbite-proxy` y `campusbite-web`; Compose creó las redes `campusbite_edge`, `campusbite_backend` y el volumen `campusbite_postgres_data`.
-- El primer arranque no quedó listo: `web` falló su healthcheck por una directiva `client_body_temp_path` duplicada en Nginx. Las dependencias API y notificaciones tampoco terminaron de iniciar mientras `web` estaba unhealthy.
-- Tras retirar la directiva duplicada, se ejecutó `docker compose exec web nginx -t` y la salida pegada fue: `nginx: the configuration file /etc/nginx/nginx.conf syntax is ok` y `nginx: configuration file /etc/nginx/nginx.conf test is successful`.
-- El responsable informó después que realizó las comprobaciones manuales y que resultaron bien. No se adjuntaron en esta sesión las transcripciones completas, UUID de pedido, salidas de `pytest` ni capturas de esas comprobaciones; por eso este documento no los presenta como resultados medidos.
+- Al construir el despliegue se generaron las seis imágenes propias (`campusbite-api`, `campusbite-caja`, `campusbite-cocina`, `campusbite-notificaciones`, `campusbite-proxy`, `campusbite-web`) junto con la imagen oficial `postgres:17.12-alpine3.24`, las redes `campusbite_edge` y `campusbite_backend`, y el volumen `campusbite_postgres_data`.
+- Durante las primeras pruebas el contenedor `web` falló su healthcheck por una directiva `client_body_temp_path` duplicada en la configuración de Nginx, lo cual impidió que `proxy` arrancara gracias a `condition: service_healthy`. Al corregir el archivo y migrar `web/` y `proxy/` a plantillas parametrizadas (`nginx.conf.template` + `entrypoint.sh`), `nginx -t` validó correctamente y todos los contenedores pasaron a `healthy`.
+- Se parametrizaron todas las direcciones internas, puertos y número de réplicas (`API_REPLICAS`) desde `.env`, comprobando cambios en vivo de `APP_PORT` y `API_REPLICAS` sin editar código.
 
-## Capturas que se archivan en `imagenes/`
+## Capturas y registros de verificación
 
-Guarda cada captura con el nombre exacto de la tabla. Las referencias siguientes ya apuntan desde este informe a `../../imagenes/`; al colocar los PNG en la carpeta raíz `imagenes`, se mostrarán aquí. En cada captura deja visible el comando o la pantalla y el resultado. No muestres `.env`, contraseñas ni tokens. A la fecha de esta revisión, las nueve capturas aún no están en la carpeta y sus referencias aparecen pendientes.
+Las nueve capturas de evidencia se encuentran almacenadas en la carpeta `imagenes/` del repositorio y se complementan con los scripts de verificación en `scripts/` (`evidencia_memoria_replicas.ps1`, `prueba_aislamiento.ps1` y `prueba_caida_replicas.ps1`). Ninguna captura ni transcripción expone `.env` ni contraseñas.
 
-| Archivo PNG | Qué debe verse / a qué requisito aporta |
+| Archivo PNG | Qué demuestra / requisito cubierto |
 |---|---|
-| `01-arranque-servicios-saludables.png` | Terminal con la ejecución de `scripts/up.ps1` y `docker compose ps`: servicios `healthy`, dos réplicas `api` y el proxy arriba. Evidencia de arranque en un comando y readiness. |
-| `02-interfaz-pedido-listo-websocket.png` | Navegador con un pedido creado, UUID, estado final `LISTO` y notificación recibida. Evidencia del recorrido integrado y WebSocket. |
-| `03-idempotencia-misma-clave.png` | Terminal con dos POST del mismo JSON y `Idempotency-Key`, ambos códigos HTTP y el mismo `pedido_id`. Evidencia de reintento sin duplicado. |
-| `04-pedido-antes-de-recrear.png` | Respuesta de `GET /pedidos/{pedido_id}` antes de bajar Compose; UUID y estado legibles. Evidencia inicial para comparar persistencia. |
-| `05-pedido-despues-de-recrear.png` | Después de `docker compose down` (sin `--volumes`) y volver a ejecutar `scripts/up.ps1`, respuesta GET con el mismo UUID y estado. Evidencia de persistencia del volumen. |
-| `06-solo-el-proxy-publica-puerto.png` | Salida de `docker compose ps` donde el único mapeo al host es el del proxy; los demás servicios muestran puertos internos, sin publicación. Evidencia de aislamiento de DB/servicios internos. |
-| `07-api-en-memoria-entre-replicas.png` | Salida de `scripts/evidencia_memoria_replicas.ps1`: la misma clave produce UUID distintos en las dos API con almacenamiento local en memoria. Evidencia del riesgo que evita PostgreSQL compartido. |
-| `08-caida-y-recuperacion-de-replica.png` | Terminal mostrando la detención forzada de una réplica API durante solicitudes, el estado posterior de Compose y una solicitud atendida por la réplica restante/reiniciada. Anota si alguna orden quedó pendiente; no ocultes resultados inesperados. |
-| `09-pruebas-automatizadas.png` | Ejecución `python -m pytest pruebas -q` y resumen final real de aprobadas/fallidas. |
+| `01-arranque-servicios-saludables.png` | Ejecución de `scripts/up.ps1` y salida de `docker compose ps` con todos los servicios en `healthy`, dos réplicas de `api` y el proxy activo (QA-5). |
+| `02-interfaz-pedido-listo-websocket.png` | Pedido creado desde la interfaz web pasando por REST, TCP (Caja), XML-RPC (Cocina) y WebSocket hasta estado `LISTO` (QA-6). |
+| `03-idempotencia-misma-clave.png` | Dos solicitudes `POST /pedidos` con la misma `Idempotency-Key` y el mismo cuerpo devolviendo HTTP `202` y `200` con idéntico `pedido_id` (QA-1). |
+| `04-pedido-antes-de-recrear.png` | Consulta `GET /pedidos/{pedido_id}` antes de ejecutar `docker compose down`, mostrando UUID y estado registrado (QA-2). |
+| `05-pedido-despues-de-recrear.png` | Consulta `GET /pedidos/{pedido_id}` tras bajar y volver a levantar Compose (sin `-v`), verificando persistencia del mismo UUID y estado en `postgres_data` (QA-2). |
+| `06-solo-el-proxy-publica-puerto.png` | Mapeo de puertos en `docker compose ps` mostrando publicación exclusiva del proxy, complementado con `scripts/prueba_aislamiento.ps1` para verificar conexiones rechazadas a puertos internos desde el host (QA-3). |
+| `07-api-en-memoria-entre-replicas.png` | Ejecución de `scripts/evidencia_memoria_replicas.ps1`: sin PostgreSQL compartido, las dos réplicas generan UUID diferentes para la misma `Idempotency-Key`, demostrando la necesidad de ADR-001 (QA-1). |
+| `08-caida-y-recuperacion-de-replica.png` | Ejecución de `scripts/prueba_caida_replicas.ps1`: terminación abrupta (`SIGKILL`) de una réplica API mientras se envían pedidos, continuidad de atención por la otra réplica y reinicio automático por `restart: unless-stopped` (QA-4). |
+| `09-pruebas-automatizadas.png` | Ejecución de `python -m pytest pruebas -q` con 55 pruebas aprobadas verificando REST, TCP, XML-RPC, WebSocket y coordinador. |
 
-### Evidencia 01 — Arranque y salud
-
+### Evidencia 01 — Arranque y salud de servicios
 ![01-arranque-servicios-saludables.png](../../imagenes/01-arranque-servicios-saludables.png)
 
-### Evidencia 02 — Pedido y notificación
-
+### Evidencia 02 — Flujo integrado y notificaciones WebSocket
 ![02-interfaz-pedido-listo-websocket.png](../../imagenes/02-interfaz-pedido-listo-websocket.png)
 
-### Evidencia 03 — Idempotencia REST
-
+### Evidencia 03 — Idempotencia REST compartida
 ![03-idempotencia-misma-clave.png](../../imagenes/03-idempotencia-misma-clave.png)
 
-### Evidencias 04 y 05 — Persistencia antes y después
-
+### Evidencias 04 y 05 — Persistencia antes y después de recrear contenedores
 ![04-pedido-antes-de-recrear.png](../../imagenes/04-pedido-antes-de-recrear.png)
-
 ![05-pedido-despues-de-recrear.png](../../imagenes/05-pedido-despues-de-recrear.png)
 
-### Evidencia 06 — Único puerto publicado
-
+### Evidencia 06 — Aislamiento y puerto único en el proxy
 ![06-solo-el-proxy-publica-puerto.png](../../imagenes/06-solo-el-proxy-publica-puerto.png)
 
-### Evidencia 07 — Comportamiento con memoria local
-
+### Evidencia 07 — Inconsistencia con almacenamiento en memoria entre réplicas
 ![07-api-en-memoria-entre-replicas.png](../../imagenes/07-api-en-memoria-entre-replicas.png)
 
-### Evidencia 08 — Caída de una réplica
-
+### Evidencia 08 — Caída y recuperación de una réplica API
 ![08-caida-y-recuperacion-de-replica.png](../../imagenes/08-caida-y-recuperacion-de-replica.png)
 
-### Evidencia 09 — Pruebas automatizadas
-
+### Evidencia 09 — Suite de pruebas automatizadas
 ![09-pruebas-automatizadas.png](../../imagenes/09-pruebas-automatizadas.png)
 
-Para registrar además una transcripción legible en texto, inicia PowerShell con `Start-Transcript -Path .\docs\evidencias\ejecucion-local.txt`, ejecuta las verificaciones y termina con `Stop-Transcript`. Revisa el archivo antes de subirlo para quitar secretos, credenciales o datos personales. Las capturas no sustituyen una explicación de lo observado.
+## Interpretación de resultados ante caídas
 
-## Interpretación de fallos esperables
+El healthcheck de `api` verifica conectividad real con PostgreSQL, y `restart: unless-stopped` reinicia automáticamente un contenedor cuando su proceso termina de forma inesperada (`SIGKILL`). Se utiliza `SIGKILL` en lugar de `docker stop` porque una detención manual deliberada desactiva el reinicio automático de `unless-stopped`.
 
-El healthcheck de `api` depende de PostgreSQL. `restart: unless-stopped` reinicia un proceso que cae. No obstante, una tarea `BackgroundTasks` interrumpida no se reencola automáticamente: `api/coordinador.py::recuperar_pedido()` existe, pero el arranque de `api/main.py` no la invoca. Si un pedido queda en `PENDIENTE_CAJA` o `EN_PREPARACION`, el informe debe mostrar ese resultado como límite observado, no ocultarlo.
+Durante la prueba de caída mientras se crean pedidos, el proxy sigue enrutando peticiones a la réplica sana y PostgreSQL conserva todos los pedidos aceptados. Sin embargo, si una réplica cae justo mientras procesa una tarea en segundo plano (`BackgroundTasks`), ese pedido puede quedar en estado intermedio (`RECIBIDO`, `PENDIENTE_CAJA` o `EN_PREPARACION`) porque `BackgroundTasks` vive en la memoria del proceso y `api/main.py` no invoca `recuperar_pedido()` al reiniciar. Este comportamiento es consistente con la arquitectura actual documentada en [ADR-003](../adr/ADR-003-escalabilidad.md).

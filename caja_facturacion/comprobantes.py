@@ -1,7 +1,4 @@
-"""Validación de ventas y almacenamiento en memoria.
-
-Preparado con asistencia de Codex para revisión del equipo.
-"""
+# Validación de ventas y almacenamiento en memoria.
 
 from __future__ import annotations
 

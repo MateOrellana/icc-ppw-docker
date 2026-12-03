@@ -1,6 +1,7 @@
 FROM nginx:1.30.8-alpine3.24
 
-COPY nginx.conf /etc/nginx/nginx.conf
+COPY nginx.conf.template /etc/nginx/nginx.conf.template
+COPY entrypoint.sh /usr/local/bin/campusbite-web
 COPY --chown=nginx:nginx index.html app.js estilos.css /usr/share/nginx/html/
 
 RUN mkdir -p /tmp/nginx/client_temp /tmp/nginx/proxy_temp \
@@ -9,5 +10,4 @@ RUN mkdir -p /tmp/nginx/client_temp /tmp/nginx/proxy_temp \
 
 USER nginx
 EXPOSE 8080
-ENTRYPOINT ["nginx"]
-CMD ["-g", "daemon off;"]
+ENTRYPOINT ["sh", "/usr/local/bin/campusbite-web"]

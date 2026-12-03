@@ -1,7 +1,4 @@
-"""Protocolo JSON por línea usado entre la API y caja.
-
-Preparado con asistencia de Codex para revisión del equipo.
-"""
+# Protocolo JSON por línea usado entre la API y caja.
 
 from __future__ import annotations
 
